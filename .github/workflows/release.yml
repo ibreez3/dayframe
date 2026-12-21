@@ -81,25 +81,25 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           NOTES_FILE="$(mktemp)"
           cat > "${NOTES_FILE}" <<EOF
-## Dayframe ${TAG}
+          ## Dayframe ${TAG}
 
-极简原生 macOS 菜单栏应用 —— 每天自动下载并展示必应 4K UHD 壁纸，零第三方依赖，仅保留最近 7 天壁纸缓存并自动清理过期文件。
+          极简原生 macOS 菜单栏应用 —— 每天自动下载并展示必应 4K UHD 壁纸，零第三方依赖，仅保留最近 7 天壁纸缓存并自动清理过期文件。
 
-### 安装说明
-- 下载 \`Dayframe-${APP_VERSION}-macos-universal.dmg\`（Universal 通用版，同时支持 Apple Silicon M1–M4 与 Intel Mac，macOS 13.0+）。
-- 将 \`Dayframe.app\` 拖入 \`Applications\` 文件夹后启动。
+          ### 安装说明
+          - 下载 \`Dayframe-${APP_VERSION}-macos-universal.dmg\`（Universal 通用版，同时支持 Apple Silicon M1–M4 与 Intel Mac，macOS 13.0+）。
+          - 将 \`Dayframe.app\` 拖入 \`Applications\` 文件夹后启动。
 
-> **ad-hoc 测试签名提示（Gatekeeper）**
-> 当前版本采用临时测试签名（ad-hoc），未经 Apple Developer ID 公证。若首次打开提示「无法验证开发者 / 已损坏」，请在终端执行一次：
-> \`\`\`bash
-> xattr -cr /Applications/Dayframe.app
-> \`\`\`
-> 或前往「**系统设置 → 隐私与安全性 → 仍要打开**」放行一次即可。
+          > **ad-hoc 测试签名提示（Gatekeeper）**
+          > 当前版本采用临时测试签名（ad-hoc），未经 Apple Developer ID 公证。若首次打开提示「无法验证开发者 / 已损坏」，请在终端执行一次：
+          > \`\`\`bash
+          > xattr -cr /Applications/Dayframe.app
+          > \`\`\`
+          > 或前往「**系统设置 → 隐私与安全性 → 仍要打开**」放行一次即可。
 
----
-### Checksums
-校验值见附件 \`SHA256SUMS.txt\`。
-EOF
+          ---
+          ### Checksums
+          校验值见附件 \`SHA256SUMS.txt\`。
+          EOF
 
           if gh release view "${TAG}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${TAG}" dist/*.dmg dist/SHA256SUMS.txt -R "${GITHUB_REPOSITORY}" --clobber
