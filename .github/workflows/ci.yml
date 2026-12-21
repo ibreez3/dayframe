@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  test-and-build:
+    name: Test & Build (macOS)
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Build .app bundle (ad-hoc signed)
+        env:
+          UNIVERSAL: "0"
+          BUILD_DMG: "0"
+        run: ./scripts/build-app.sh
