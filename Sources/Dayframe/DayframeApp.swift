@@ -27,10 +27,16 @@ struct MenuBarContentView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            channelSelector
+
             previewSection
 
             if let active = manager.activeWallpaper {
                 infoSection(for: active)
+            }
+
+            if manager.selectedChannel == .bing {
+                poetrySection
             }
 
             if let error = manager.lastError {
@@ -62,7 +68,7 @@ struct MenuBarContentView: View {
 
             HStack(spacing: 8) {
                 Button("立即更新") {
-                    Task { await manager.refresh(forceApplyToday: true) }
+                    Task { await manager.refresh(forceApply: true) }
                 }
                 .disabled(manager.isRefreshing)
 
@@ -78,7 +84,29 @@ struct MenuBarContentView: View {
             }
         }
         .padding(12)
-        .frame(width: 320)
+        .frame(width: 340)
+    }
+
+    private var channelSelector: some View {
+        HStack(spacing: 4) {
+            ForEach(WallpaperChannel.allCases) { channel in
+                let isSelected = manager.selectedChannel == channel
+                Button {
+                    Task { await manager.switchChannel(to: channel) }
+                } label: {
+                    Text(channel.shortTitle)
+                        .font(.caption.weight(isSelected ? .semibold : .regular))
+                        .foregroundColor(isSelected ? .white : .primary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(
+                            isSelected ? Color.accentColor : Color.secondary.opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 6)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
     }
 
     private var previewSection: some View {
@@ -90,14 +118,14 @@ struct MenuBarContentView: View {
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: 166)
+                    .frame(maxWidth: .infinity, maxHeight: 176)
                     .clipped()
             } else {
                 VStack(spacing: 6) {
                     Image(systemName: "photo")
                         .font(.title2)
                         .foregroundColor(.secondary)
-                    Text(manager.isRefreshing ? "正在获取今日壁纸..." : "暂无预览")
+                    Text(manager.isRefreshing ? "正在获取\(manager.selectedChannel.fullTitle)..." : "暂无预览")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -110,31 +138,68 @@ struct MenuBarContentView: View {
                     .background(.ultraThinMaterial, in: Circle())
             }
         }
-        .frame(height: 166)
+        .frame(height: 176)
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
-    private func infoSection(for image: BingImage) -> some View {
+    private func infoSection(for item: WallpaperItem) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(image.displayTitle)
+            Text(item.title)
                 .font(.headline)
                 .lineLimit(1)
 
-            if let infoURL = image.infoURL {
+            if let infoURL = item.infoURL {
                 Button {
                     NSWorkspace.shared.open(infoURL)
                 } label: {
-                    Text(image.copyright)
+                    Text(item.subtitle)
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.leading)
                         .lineLimit(2)
                 }
                 .buttonStyle(.plain)
-                .help("在浏览器中查看拍摄地详情")
+                .help("在浏览器中查看壁纸详情")
             } else {
-                Text(image.copyright)
+                Text(item.subtitle)
                     .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(2)
+            }
+        }
+    }
+
+    private var poetrySection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Toggle(
+                    "教员诗词叠加",
+                    isOn: Binding(
+                        get: { manager.poetryOverlayEnabled },
+                        set: { enabled in
+                            Task { await manager.setPoetryOverlayEnabled(enabled) }
+                        }
+                    )
+                )
+                .toggleStyle(.checkbox)
+                .font(.callout)
+
+                Spacer()
+
+                if manager.poetryOverlayEnabled {
+                    Button("换一句") {
+                        Task { await manager.cycleNextPoetryQuote() }
+                    }
+                    .font(.caption)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(manager.isRefreshing)
+                }
+            }
+
+            if manager.poetryOverlayEnabled {
+                Text("「\(manager.currentQuote.singleLineText)」——《\(manager.currentQuote.source)》")
+                    .font(.caption2)
                     .foregroundColor(.secondary)
                     .lineLimit(2)
             }
@@ -143,12 +208,12 @@ struct MenuBarContentView: View {
 
     private var recentListSection: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("最近 7 天")
+            Text(manager.selectedChannel == .bing ? "最近 7 天" : "\(manager.selectedChannel.fullTitle) · 4K 精选")
                 .font(.caption)
                 .foregroundColor(.secondary)
 
             if manager.wallpapers.isEmpty {
-                Text("等待加载壁纸列表...")
+                Text(manager.isRefreshing ? "正在加载壁纸列表..." : "等待加载壁纸列表...")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .padding(.vertical, 4)
@@ -156,17 +221,22 @@ struct MenuBarContentView: View {
                 let todayKey = WallpaperStore.dateKey(from: Date())
                 ForEach(manager.wallpapers) { item in
                     let isActive = manager.activeWallpaper?.id == item.id
-                    let labelDate = item.enddate == todayKey ? "今天" : item.displayDate
+                    let labelBadge: String = {
+                        if item.channel == .bing && item.bingEndDate == todayKey {
+                            return "今天"
+                        }
+                        return item.badge
+                    }()
                     Button {
                         Task { await manager.selectWallpaper(item) }
                     } label: {
                         HStack(spacing: 8) {
-                            Text(labelDate)
+                            Text(labelBadge)
                                 .font(.caption.monospacedDigit())
                                 .foregroundColor(.secondary)
                                 .frame(width: 40, alignment: .leading)
 
-                            Text(item.displayTitle)
+                            Text(item.title)
                                 .font(.callout)
                                 .lineLimit(1)
                                 .foregroundColor(.primary)

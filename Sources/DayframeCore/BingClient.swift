@@ -79,6 +79,21 @@ public struct BingImage: Decodable, Identifiable, Equatable, Sendable {
         }
         return parsed
     }
+
+    public func toWallpaperItem() -> WallpaperItem {
+        WallpaperItem(
+            id: "bing-\(enddate)",
+            channel: .bing,
+            cacheToken: enddate,
+            title: displayTitle,
+            subtitle: copyright,
+            badge: displayDate,
+            primaryURL: uhdURL,
+            fallbackURL: fallbackURL,
+            infoURL: infoURL,
+            bingEndDate: enddate
+        )
+    }
 }
 
 public enum BingClientError: LocalizedError, Sendable {
@@ -179,5 +194,19 @@ public struct BingClient: Sendable {
             return true
         }
         return false
+    }
+
+    public static func imageExtension(for data: Data) -> String {
+        let bytes = [UInt8](data.prefix(12))
+        if bytes.count >= 4 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 {
+            return "png"
+        }
+        if bytes.count >= 12
+            && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46
+            && bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50
+        {
+            return "webp"
+        }
+        return "jpg"
     }
 }

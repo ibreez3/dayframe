@@ -11,6 +11,9 @@ public struct CacheStats: Equatable, Sendable {
 }
 
 public struct WallpaperStore: Sendable {
+    private static let allowedExtensions: Set<String> = ["jpg", "jpeg", "png", "webp"]
+    private static let managedPrefixes: [String] = ["bing-", "wh-"]
+
     public let directoryURL: URL
     public let retentionDays: Int
 
@@ -36,12 +39,41 @@ public struct WallpaperStore: Sendable {
     }
 
     public func fileURL(forDateKey dateKey: String) -> URL {
-        let sanitized = dateKey.filter { $0.isASCII && $0.isNumber }
-        return directoryURL.appendingPathComponent("bing-\(sanitized).jpg", isDirectory: false)
+        fileURL(prefix: "bing", dateKey: dateKey, suffix: nil, fileExtension: "jpg")
+    }
+
+    public func fileURL(
+        prefix: String,
+        dateKey: String,
+        suffix: String? = nil,
+        fileExtension: String = "jpg"
+    ) -> URL {
+        let safePrefix = Self.sanitizeSegment(prefix)
+        let safeDate = dateKey.filter { $0.isASCII && $0.isNumber }
+        let safeExtRaw = fileExtension.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        let safeExt = Self.allowedExtensions.contains(safeExtRaw) ? safeExtRaw : "jpg"
+
+        var name = "\(safePrefix)-\(safeDate)"
+        if let suffix {
+            let safeSuffix = Self.sanitizeSegment(suffix)
+            if !safeSuffix.isEmpty {
+                name += "-\(safeSuffix)"
+            }
+        }
+        return directoryURL.appendingPathComponent("\(name).\(safeExt)", isDirectory: false)
     }
 
     public func existingFileURL(forDateKey dateKey: String) -> URL? {
-        let url = fileURL(forDateKey: dateKey)
+        existingFileURL(prefix: "bing", dateKey: dateKey, suffix: nil, fileExtension: "jpg")
+    }
+
+    public func existingFileURL(
+        prefix: String,
+        dateKey: String,
+        suffix: String? = nil,
+        fileExtension: String = "jpg"
+    ) -> URL? {
+        let url = fileURL(prefix: prefix, dateKey: dateKey, suffix: suffix, fileExtension: fileExtension)
         guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
               values.isRegularFile == true,
               let size = values.fileSize,
@@ -52,11 +84,95 @@ public struct WallpaperStore: Sendable {
         return url
     }
 
+    public func existingWallhavenFileURL(
+        wallhavenID: String,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> URL? {
+        let fm = FileManager.default
+        let safeID = Self.sanitizeSegment(wallhavenID)
+        guard !safeID.isEmpty,
+              fm.fileExists(atPath: directoryURL.path),
+              let items = try? fm.contentsOfDirectory(
+                  at: directoryURL,
+                  includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                  options: [.skipsHiddenFiles]
+              )
+        else {
+            return nil
+        }
+
+        let targetSuffix = "-\(safeID)"
+        var newestMatch: (dateKey: String, url: URL)?
+        for item in items {
+            let ext = item.pathExtension.lowercased()
+            guard Self.allowedExtensions.contains(ext) else { continue }
+            let stem = item.deletingPathExtension().lastPathComponent
+            guard stem.hasPrefix("wh-"), stem.hasSuffix(targetSuffix) else { continue }
+            guard let dateKey = Self.extractDateKey(fromFilename: item.lastPathComponent),
+                  isWithinRetention(dateKey: dateKey, now: now, calendar: calendar)
+            else {
+                continue
+            }
+            guard let values = try? item.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true,
+                  let size = values.fileSize,
+                  size >= 1024
+            else {
+                continue
+            }
+            if newestMatch == nil || dateKey > newestMatch!.dateKey {
+                newestMatch = (dateKey, item)
+            }
+        }
+        return newestMatch?.url
+    }
+
     public func saveImageData(_ data: Data, dateKey: String) throws -> URL {
+        try saveImageData(data, prefix: "bing", dateKey: dateKey, suffix: nil, fileExtension: "jpg")
+    }
+
+    public func saveImageData(
+        _ data: Data,
+        prefix: String,
+        dateKey: String,
+        suffix: String? = nil,
+        fileExtension: String = "jpg"
+    ) throws -> URL {
         try ensureDirectory()
-        let destination = fileURL(forDateKey: dateKey)
+        let destination = fileURL(prefix: prefix, dateKey: dateKey, suffix: suffix, fileExtension: fileExtension)
         try data.write(to: destination, options: .atomic)
         return destination
+    }
+
+    public func prunePoetryVariants(forDateKey dateKey: String, keepingURL: URL? = nil) {
+        let fm = FileManager.default
+        let safeDate = dateKey.filter { $0.isASCII && $0.isNumber }
+        guard safeDate.count == 8,
+              fm.fileExists(atPath: directoryURL.path),
+              let items = try? fm.contentsOfDirectory(
+                  at: directoryURL,
+                  includingPropertiesForKeys: [.isRegularFileKey],
+                  options: [.skipsHiddenFiles]
+              )
+        else {
+            return
+        }
+
+        let targetPrefix = "bing-\(safeDate)-poem-"
+        let keepPath = keepingURL?.standardizedFileURL.path
+        for item in items {
+            let name = item.lastPathComponent
+            guard name.hasPrefix(targetPrefix),
+                  Self.allowedExtensions.contains(item.pathExtension.lowercased())
+            else {
+                continue
+            }
+            if item.standardizedFileURL.path == keepPath {
+                continue
+            }
+            try? fm.removeItem(at: item)
+        }
     }
 
     public static func dateKey(from date: Date, calendar: Calendar = .current) -> String {
@@ -94,17 +210,30 @@ public struct WallpaperStore: Sendable {
     }
 
     public static func extractDateKey(fromFilename filename: String) -> String? {
-        guard filename.hasPrefix("bing-"), filename.hasSuffix(".jpg") else {
+        let nsURL = URL(fileURLWithPath: filename)
+        let ext = nsURL.pathExtension.lowercased()
+        guard allowedExtensions.contains(ext) else {
             return nil
         }
-        let start = filename.index(filename.startIndex, offsetBy: 5)
-        let end = filename.index(filename.endIndex, offsetBy: -4)
-        guard start < end else { return nil }
-        let key = String(filename[start..<end])
-        guard key.count == 8, key.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+        let stem = nsURL.deletingPathExtension().lastPathComponent
+        guard let matchedPrefix = managedPrefixes.first(where: { stem.hasPrefix($0) }) else {
             return nil
         }
-        return key
+        let remainder = stem.dropFirst(matchedPrefix.count)
+        guard remainder.count >= 8 else {
+            return nil
+        }
+        let keySub = remainder.prefix(8)
+        guard keySub.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+            return nil
+        }
+        if remainder.count > 8 {
+            let nextIndex = remainder.index(remainder.startIndex, offsetBy: 8)
+            guard remainder[nextIndex] == "-", remainder.count > 9 else {
+                return nil
+            }
+        }
+        return String(keySub)
     }
 
     public func cutoffDate(now: Date = Date(), calendar: Calendar = .current) -> Date {
@@ -188,5 +317,9 @@ public struct WallpaperStore: Sendable {
             totalBytes += Int64(values.fileSize ?? 0)
         }
         return CacheStats(fileCount: count, totalBytes: totalBytes)
+    }
+
+    private static func sanitizeSegment(_ value: String) -> String {
+        value.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
     }
 }

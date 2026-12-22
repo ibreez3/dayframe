@@ -4,15 +4,16 @@
 
 <h1 align="center">Dayframe</h1>
 
-<p align="center">极简原生 macOS 菜单栏应用 —— 只做一件事：下载并展示必应每日 4K 壁纸。</p>
+<p align="center">极简原生 macOS 菜单栏应用 —— 必应每日 4K 壁纸（支持教员诗词排版叠加）与 Wallhaven 4K 主题精选。</p>
 
 ## 特性
 
-- **4K UHD 原图优先**：拉取必应 `zh-CN` 每日壁纸，优先下载 `_UHD.jpg` 原图，失败时自动回退至默认分辨率。
-- **严格 7 天自动清理**：壁纸按 `bing-YYYYMMDD.jpg` 缓存于 `~/Library/Application Support/Dayframe/Wallpapers/`，仅保留最近 7 个自然日（含今天 + 过去 6 天）。每次启动、唤醒、刷新、切换和每小时检查都会自动删除 7 天前的旧壁纸、残留 `.tmp`/`.part` 及过期文件。
+- **必应每日 4K UHD 原图**：自动拉取必应 `zh-CN` 每日壁纸，优先下载 `_UHD.jpg` 原图，失败时自动回退至默认分辨率，支持最近 7 天随时切换。
+- **可选「教员诗词叠加」（离线原生排版）**：在「必应」频道开启后，使用 macOS 原生 `CoreGraphics` + 内置楷体/宋体（`STKaiti` / `STSong`），在原始 4K 分辨率左下角安全区叠加柔和渐变底衬、诗词正文与朱红印线落款，内置 36 句精校离线词句库，支持一键「换一句」。
+- **Wallhaven 4K 横屏主题频道**：免 API Key，支持一键切换 **动漫 / 游戏 / 极简 / 科幻** 四大主题，严格筛选 `purity=100`、`16:9 / 16:10`、`≥ 2560×1440` 高分榜壁纸。
+- **严格 7 天自动清理**：所有壁纸（必应原图、诗词叠加图、Wallhaven 主题图）统一缓存于 `~/Library/Application Support/Dayframe/Wallpapers/`，仅保留最近 7 个自然日。切换诗词时自动清理同日旧版本渲染图，避免重复占用磁盘。
 - **多屏与桌面空间同步**：自动应用到所有内置/外接显示器，并在切换 Spaces 后补齐未更新的屏幕。
-- **轻量常驻与自动刷新**：无 Dock 图标（`LSUIElement`），零第三方依赖；监听系统唤醒（`didWakeNotification`）、网络恢复（`NWPathMonitor`）和每小时定时器。
-- **原生菜单栏交互**：支持 16:9 预览、查看并点击打开拍摄地详情、快速切换最近 7 天壁纸、查看缓存占用、打开缓存目录与原生 `SMAppService` 开机自启。
+- **轻量常驻与自动刷新**：无 Dock 图标（`LSUIElement`），零第三方依赖；监听系统唤醒、网络恢复与每小时定时器，支持原生 `SMAppService` 开机自启。
 
 ## 下载与安装
 
@@ -46,4 +47,4 @@ UNIVERSAL=1 BUILD_DMG=1 ./scripts/build-app.sh
 
 ## 发布流程
 
-推送形如 `v1.0.0` 的标签或手动触发 **Release macOS DMG** 工作流，GitHub Actions 会自动在 `macos-15` Runner 上运行测试、构建 Universal `.dmg`（ad-hoc 签名）、生成 `SHA256SUMS.txt` 并发布 Release。
+推送形如 `v1.1.0` 的标签或手动触发 **Release macOS DMG** 工作流，GitHub Actions 会自动在 `macos-15` Runner 上运行测试、构建 Universal `.dmg`（ad-hoc 签名）、生成 `SHA256SUMS.txt` 并发布 Release。

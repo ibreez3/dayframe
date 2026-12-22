@@ -9,9 +9,15 @@ final class WallpaperManager: ObservableObject {
     static let shared = WallpaperManager()
 
     private static let lastAutoAppliedDateDefaultsKey = "lastAutoAppliedDateKey"
+    private static let selectedChannelDefaultsKey = "selectedChannel"
+    private static let poetryOverlayDefaultsKey = "poetryOverlayEnabled"
+    private static let poetryOffsetDefaultsKey = "poetryQuoteOffset"
 
-    @Published private(set) var wallpapers: [BingImage] = []
-    @Published private(set) var activeWallpaper: BingImage?
+    @Published private(set) var selectedChannel: WallpaperChannel
+    @Published private(set) var poetryOverlayEnabled: Bool
+    @Published private(set) var currentQuote: PoetryQuote
+    @Published private(set) var wallpapers: [WallpaperItem] = []
+    @Published private(set) var activeWallpaper: WallpaperItem?
     @Published private(set) var activeImageURL: URL?
     @Published private(set) var previewImage: NSImage?
     @Published private(set) var isRefreshing = false
@@ -19,12 +25,14 @@ final class WallpaperManager: ObservableObject {
     @Published private(set) var cacheStats = CacheStats(fileCount: 0, totalBytes: 0)
     @Published private(set) var launchAtLogin = false
 
-    private let client = BingClient()
+    private let bingClient = BingClient()
+    private let wallhavenClient = WallhavenClient()
     private let store = WallpaperStore(retentionDays: 7)
     private let defaults = UserDefaults.standard
     private let networkQueue = DispatchQueue(label: "io.github.ibreez3.dayframe.network")
 
     private var didStart = false
+    private var requestToken: Int = 0
     private var wakeObserver: NSObjectProtocol?
     private var spaceObserver: NSObjectProtocol?
     private var hourlyTimer: Timer?
@@ -40,7 +48,24 @@ final class WallpaperManager: ObservableObject {
         set { defaults.set(newValue, forKey: Self.lastAutoAppliedDateDefaultsKey) }
     }
 
-    private init() {}
+    private var poetryQuoteOffset: Int {
+        get { defaults.integer(forKey: Self.poetryOffsetDefaultsKey) }
+        set { defaults.set(newValue, forKey: Self.poetryOffsetDefaultsKey) }
+    }
+
+    private init() {
+        let savedChannel = defaults.string(forKey: Self.selectedChannelDefaultsKey)
+            .flatMap(WallpaperChannel.init(rawValue:)) ?? .bing
+        let savedPoetryEnabled = defaults.bool(forKey: Self.poetryOverlayDefaultsKey)
+        let savedOffset = defaults.integer(forKey: Self.poetryOffsetDefaultsKey)
+
+        self.selectedChannel = savedChannel
+        self.poetryOverlayEnabled = savedPoetryEnabled
+        self.currentQuote = PoetryLibrary.quote(
+            forDateKey: WallpaperStore.dateKey(from: Date()),
+            offset: savedOffset
+        )
+    }
 
     func start() {
         guard !didStart else { return }
@@ -93,73 +118,194 @@ final class WallpaperManager: ObservableObject {
         hourlyTimer = timer
 
         Task {
-            await self.refresh(forceApplyToday: true)
+            await self.refresh(forceApply: true)
         }
+    }
+
+    func switchChannel(to channel: WallpaperChannel) async {
+        if channel == selectedChannel && !wallpapers.isEmpty {
+            return
+        }
+        selectedChannel = channel
+        defaults.set(channel.rawValue, forKey: Self.selectedChannelDefaultsKey)
+        lastError = nil
+        wallpapers = []
+        await refresh(forceApply: true)
     }
 
     func refreshIfNeeded(force: Bool) async {
         pruneAndRefreshCacheStats()
         let todayKey = WallpaperStore.dateKey(from: Date())
         if force || lastAutoAppliedDateKey != todayKey || activeImageURL == nil {
-            await refresh(forceApplyToday: true)
+            await refresh(forceApply: true)
         }
     }
 
-    func refresh(forceApplyToday: Bool) async {
-        guard !isRefreshing else { return }
+    func refresh(forceApply: Bool) async {
+        requestToken += 1
+        let token = requestToken
+        let targetChannel = selectedChannel
+
         isRefreshing = true
-        defer { isRefreshing = false }
+        defer {
+            if requestToken == token {
+                isRefreshing = false
+            }
+        }
 
         pruneAndRefreshCacheStats()
         do {
-            let images = try await client.fetchWallpapers(count: 7, market: "zh-CN")
             let now = Date()
-            let retained = images.filter { store.isWithinRetention(dateKey: $0.enddate, now: now) }
-            let list = retained.isEmpty ? [images[0]] : retained
+            let list: [WallpaperItem]
+            let targetItem: WallpaperItem
+
+            if targetChannel == .bing {
+                let images = try await bingClient.fetchWallpapers(count: 7, market: "zh-CN")
+                let retained = images.filter { store.isWithinRetention(dateKey: $0.enddate, now: now) }
+                let chosen = retained.isEmpty ? [images[0]] : retained
+                list = chosen.map { $0.toWallpaperItem() }
+                targetItem = list[0]
+            } else {
+                list = try await wallhavenClient.fetchWallpapers(channel: targetChannel, limit: 7)
+                let dayOfYear = Calendar.current.ordinality(of: .day, in: .year, for: now) ?? 1
+                targetItem = list[(dayOfYear - 1) % list.count]
+            }
+
+            guard requestToken == token && selectedChannel == targetChannel else { return }
             wallpapers = list
             lastError = nil
 
-            let todayImage = list[0]
-            let needsApply = forceApplyToday
-                || activeWallpaper == nil
+            let needsApply = forceApply
+                || activeWallpaper?.channel != targetChannel
                 || lastAutoAppliedDateKey != WallpaperStore.dateKey(from: now)
             if needsApply {
-                await applyWallpaper(todayImage, markAsAutoApplied: true)
+                await applyWallpaper(targetItem, markAsAutoApplied: true, token: token)
             }
         } catch {
+            guard requestToken == token else { return }
             lastError = "刷新失败：\(error.localizedDescription)"
         }
         pruneAndRefreshCacheStats()
     }
 
-    func selectWallpaper(_ image: BingImage, markAsAutoApplied: Bool = false) async {
-        guard !isRefreshing else { return }
+    func selectWallpaper(_ item: WallpaperItem, markAsAutoApplied: Bool = false) async {
+        requestToken += 1
+        let token = requestToken
         isRefreshing = true
-        defer { isRefreshing = false }
+        defer {
+            if requestToken == token {
+                isRefreshing = false
+            }
+        }
 
-        await applyWallpaper(image, markAsAutoApplied: markAsAutoApplied)
+        await applyWallpaper(item, markAsAutoApplied: markAsAutoApplied, token: token)
         pruneAndRefreshCacheStats()
     }
 
-    private func applyWallpaper(_ image: BingImage, markAsAutoApplied: Bool) async {
+    func setPoetryOverlayEnabled(_ enabled: Bool) async {
+        poetryOverlayEnabled = enabled
+        defaults.set(enabled, forKey: Self.poetryOverlayDefaultsKey)
+
+        guard selectedChannel == .bing, let active = activeWallpaper, active.channel == .bing else {
+            return
+        }
+        if !enabled {
+            store.prunePoetryVariants(forDateKey: active.cacheToken, keepingURL: nil)
+        }
+        await selectWallpaper(active, markAsAutoApplied: false)
+    }
+
+    func cycleNextPoetryQuote() async {
+        poetryQuoteOffset += 1
+        guard selectedChannel == .bing, poetryOverlayEnabled, let active = activeWallpaper, active.channel == .bing else {
+            currentQuote = PoetryLibrary.quote(
+                forDateKey: WallpaperStore.dateKey(from: Date()),
+                offset: poetryQuoteOffset
+            )
+            return
+        }
+        await selectWallpaper(active, markAsAutoApplied: false)
+    }
+
+    private func applyWallpaper(_ item: WallpaperItem, markAsAutoApplied: Bool, token: Int) async {
         do {
-            let fileURL: URL
-            if let existing = store.existingFileURL(forDateKey: image.enddate) {
-                fileURL = existing
+            let finalURL: URL
+            if item.channel == .bing {
+                let rawURL: URL
+                if let existing = store.existingFileURL(forDateKey: item.cacheToken) {
+                    rawURL = existing
+                } else {
+                    let bingImage = BingImage(
+                        startdate: item.cacheToken,
+                        enddate: item.cacheToken,
+                        url: item.fallbackURL?.absoluteString ?? "",
+                        urlbase: item.primaryURL?.absoluteString.replacingOccurrences(of: "_UHD.jpg", with: "") ?? "",
+                        copyright: item.subtitle,
+                        copyrightlink: item.infoURL?.absoluteString,
+                        title: item.title
+                    )
+                    let data = try await bingClient.downloadImageData(for: bingImage)
+                    guard requestToken == token else { return }
+                    rawURL = try store.saveImageData(data, dateKey: item.cacheToken)
+                }
+
+                let quote = PoetryLibrary.quote(forDateKey: item.cacheToken, offset: poetryQuoteOffset)
+                guard requestToken == token else { return }
+                currentQuote = quote
+
+                if poetryOverlayEnabled {
+                    let suffix = "poem-\(quote.id)"
+                    let renderedURL: URL
+                    if let cachedRender = store.existingFileURL(
+                        prefix: "bing",
+                        dateKey: item.cacheToken,
+                        suffix: suffix,
+                        fileExtension: "jpg"
+                    ) {
+                        renderedURL = cachedRender
+                    } else {
+                        let renderedData = try PoetryOverlayRenderer.render(sourceImageURL: rawURL, quote: quote)
+                        renderedURL = try store.saveImageData(
+                            renderedData,
+                            prefix: "bing",
+                            dateKey: item.cacheToken,
+                            suffix: suffix,
+                            fileExtension: "jpg"
+                        )
+                    }
+                    store.prunePoetryVariants(forDateKey: item.cacheToken, keepingURL: renderedURL)
+                    finalURL = renderedURL
+                } else {
+                    finalURL = rawURL
+                }
             } else {
-                let data = try await client.downloadImageData(for: image)
-                fileURL = try store.saveImageData(data, dateKey: image.enddate)
+                if let existing = store.existingWallhavenFileURL(wallhavenID: item.cacheToken) {
+                    finalURL = existing
+                } else {
+                    let (data, ext) = try await wallhavenClient.downloadImageData(for: item)
+                    guard requestToken == token else { return }
+                    let todayKey = WallpaperStore.dateKey(from: Date())
+                    finalURL = try store.saveImageData(
+                        data,
+                        prefix: "wh",
+                        dateKey: todayKey,
+                        suffix: item.cacheToken,
+                        fileExtension: ext
+                    )
+                }
             }
 
-            try setDesktopWallpaper(url: fileURL)
-            activeWallpaper = image
-            activeImageURL = fileURL
-            previewImage = NSImage(contentsOf: fileURL)
+            guard requestToken == token else { return }
+            try setDesktopWallpaper(url: finalURL)
+            activeWallpaper = item
+            activeImageURL = finalURL
+            previewImage = NSImage(contentsOf: finalURL)
             lastError = nil
             if markAsAutoApplied {
                 lastAutoAppliedDateKey = WallpaperStore.dateKey(from: Date())
             }
         } catch {
+            guard requestToken == token else { return }
             lastError = "设置壁纸失败：\(error.localizedDescription)"
         }
     }
