@@ -1,5 +1,5 @@
-import AppKit
 import CoreGraphics
+import CoreText
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -73,81 +73,72 @@ public enum PoetryOverlayRenderer {
         var quoteFontSize = max(24.0, h * 0.038)
         let sourceFontSize = max(14.0, h * 0.0185)
 
-        let quoteFontForSize: (CGFloat) -> NSFont = { size in
-            NSFont(name: "STKaiti", size: size)
-                ?? NSFont(name: "STSong", size: size)
-                ?? NSFont(name: "PingFangSC-Regular", size: size)
-                ?? NSFont.systemFont(ofSize: size, weight: .medium)
+        let quoteColor = CGColor(srgbRed: 0.973, green: 0.961, blue: 0.933, alpha: 0.96)
+        let sourceColor = CGColor(srgbRed: 0.918, green: 0.890, blue: 0.835, alpha: 0.90)
+
+        var quoteFont = makeCTFont(candidates: ["STKaiti", "STSong", "PingFangSC-Regular"], size: quoteFontSize)
+        var quoteCTLines = quote.lines.map {
+            makeCTLine(text: $0, font: quoteFont, color: quoteColor, kern: quoteFontSize * 0.10)
         }
 
-        let sourceFont = NSFont(name: "STSong", size: sourceFontSize)
-            ?? NSFont(name: "PingFangSC-Light", size: sourceFontSize)
-            ?? NSFont.systemFont(ofSize: sourceFontSize)
-
-        var quoteFont = quoteFontForSize(quoteFontSize)
-        var quoteAttrs = makeTextAttributes(
-            font: quoteFont,
-            color: NSColor(srgbRed: 0.973, green: 0.961, blue: 0.933, alpha: 0.96),
-            kern: quoteFontSize * 0.10,
-            shadowBlur: quoteFontSize * 0.18,
-            shadowOffsetY: -max(2.0, h * 0.0015),
-            shadowAlpha: 0.50
-        )
-
-        let widestLineWidth = quote.lines
-            .map { NSAttributedString(string: $0, attributes: quoteAttrs).size().width }
-            .max() ?? 0
-        if widestLineWidth > maxTextWidth && widestLineWidth > 0 {
-            quoteFontSize = max(18.0, quoteFontSize * (maxTextWidth / widestLineWidth))
-            quoteFont = quoteFontForSize(quoteFontSize)
-            quoteAttrs = makeTextAttributes(
-                font: quoteFont,
-                color: NSColor(srgbRed: 0.973, green: 0.961, blue: 0.933, alpha: 0.96),
-                kern: quoteFontSize * 0.10,
-                shadowBlur: quoteFontSize * 0.18,
-                shadowOffsetY: -max(2.0, h * 0.0015),
-                shadowAlpha: 0.50
-            )
+        let widestWidth = quoteCTLines.map { lineBounds($0).width }.max() ?? 0
+        if widestWidth > maxTextWidth && widestWidth > 0 {
+            quoteFontSize = max(18.0, quoteFontSize * (maxTextWidth / widestWidth))
+            quoteFont = makeCTFont(candidates: ["STKaiti", "STSong", "PingFangSC-Regular"], size: quoteFontSize)
+            quoteCTLines = quote.lines.map {
+                makeCTLine(text: $0, font: quoteFont, color: quoteColor, kern: quoteFontSize * 0.10)
+            }
         }
 
-        let sourceText = "《\(quote.source)》"
-        let sourceAttrs = makeTextAttributes(
+        let sourceFont = makeCTFont(candidates: ["STSong", "PingFangSC-Light", "PingFangSC-Regular"], size: sourceFontSize)
+        let sourceCTLine = makeCTLine(
+            text: "《\(quote.source)》",
             font: sourceFont,
-            color: NSColor(srgbRed: 0.918, green: 0.890, blue: 0.835, alpha: 0.90),
-            kern: sourceFontSize * 0.08,
-            shadowBlur: sourceFontSize * 0.22,
-            shadowOffsetY: -max(1.5, h * 0.001),
-            shadowAlpha: 0.52
+            color: sourceColor,
+            kern: sourceFontSize * 0.08
         )
-
-        let sourceAttrString = NSAttributedString(string: sourceText, attributes: sourceAttrs)
-        let sourceSize = sourceAttrString.size()
+        let sourceMetrics = lineMetrics(sourceCTLine)
         let barWidth = sourceFontSize * 1.15
         let barHeight = max(2.0, sourceFontSize * 0.095)
         let barGap = sourceFontSize * 0.55
 
-        // Draw bottom-up in unflipped CoreGraphics coordinates (y=0 at bottom).
-        let barY = bottomMargin + (sourceSize.height - barHeight) / 2.0
+        ctx.textMatrix = .identity
+
+        // Cinnabar-red accent bar beside source attribution
+        let sourceBaselineY = bottomMargin + sourceMetrics.descent
+        let sourceMidY = bottomMargin + (sourceMetrics.ascent + sourceMetrics.descent) / 2.0
         ctx.saveGState()
         ctx.setFillColor(CGColor(srgbRed: 0.784, green: 0.243, blue: 0.169, alpha: 0.95))
-        let barRect = CGRect(x: leftMargin, y: barY, width: barWidth, height: barHeight)
-        ctx.fill(barRect)
+        ctx.fill(CGRect(x: leftMargin, y: sourceMidY - barHeight / 2.0, width: barWidth, height: barHeight))
         ctx.restoreGState()
 
-        let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = nsCtx
-        sourceAttrString.draw(at: NSPoint(x: leftMargin + barWidth + barGap, y: bottomMargin))
+        // Source text
+        ctx.saveGState()
+        ctx.setShadow(
+            offset: CGSize(width: 0, height: -max(1.5, h * 0.001)),
+            blur: sourceFontSize * 0.22,
+            color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.52)
+        )
+        ctx.textPosition = CGPoint(x: leftMargin + barWidth + barGap, y: sourceBaselineY)
+        CTLineDraw(sourceCTLine, ctx)
+        ctx.restoreGState()
 
-        var currentY = bottomMargin + sourceSize.height + quoteFontSize * 0.50
+        // Quote lines stacked bottom-up
+        var currentBottomY = bottomMargin + sourceMetrics.height + quoteFontSize * 0.50
         let lineSpacing = quoteFontSize * 0.26
-        for line in quote.lines.reversed() {
-            let attrLine = NSAttributedString(string: line, attributes: quoteAttrs)
-            let lineSize = attrLine.size()
-            attrLine.draw(at: NSPoint(x: leftMargin, y: currentY))
-            currentY += lineSize.height + lineSpacing
+        ctx.saveGState()
+        ctx.setShadow(
+            offset: CGSize(width: 0, height: -max(2.0, h * 0.0015)),
+            blur: quoteFontSize * 0.18,
+            color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.50)
+        )
+        for line in quoteCTLines.reversed() {
+            let metrics = lineMetrics(line)
+            ctx.textPosition = CGPoint(x: leftMargin, y: currentBottomY + metrics.descent)
+            CTLineDraw(line, ctx)
+            currentBottomY += metrics.height + lineSpacing
         }
-        NSGraphicsContext.restoreGraphicsState()
+        ctx.restoreGState()
 
         guard let outImage = ctx.makeImage() else {
             throw PoetryRenderError.failedToCreateContext
@@ -172,23 +163,41 @@ public enum PoetryOverlayRenderer {
         return mutableData as Data
     }
 
-    private static func makeTextAttributes(
-        font: NSFont,
-        color: NSColor,
-        kern: CGFloat,
-        shadowBlur: CGFloat,
-        shadowOffsetY: CGFloat,
-        shadowAlpha: CGFloat
-    ) -> [NSAttributedString.Key: Any] {
-        let shadow = NSShadow()
-        shadow.shadowBlurRadius = shadowBlur
-        shadow.shadowOffset = NSSize(width: 0, height: shadowOffsetY)
-        shadow.shadowColor = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: shadowAlpha)
-        return [
-            .font: font,
-            .foregroundColor: color,
-            .kern: kern,
-            .shadow: shadow,
+    private static func makeCTFont(candidates: [String], size: CGFloat) -> CTFont {
+        // Resolve against installed font PostScript names to avoid blocking on asset downloads in headless CI.
+        let installed = CTFontManagerCopyAvailablePostScriptNames() as? [String] ?? []
+        let installedSet = Set(installed)
+        for name in candidates where installedSet.contains(name) {
+            return CTFontCreateWithName(name as CFString, size, nil)
+        }
+        return CTFontCreateUIFontForLanguage(.system, size, "zh-Hans" as CFString)
+            ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
+    }
+
+    private static func makeCTLine(
+        text: String,
+        font: CTFont,
+        color: CGColor,
+        kern: CGFloat
+    ) -> CTLine {
+        let attributes: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(rawValue: kCTFontAttributeName as String): font,
+            NSAttributedString.Key(rawValue: kCTForegroundColorAttributeName as String): color,
+            NSAttributedString.Key(rawValue: kCTKernAttributeName as String): kern,
         ]
+        let attrString = NSAttributedString(string: text, attributes: attributes)
+        return CTLineCreateWithAttributedString(attrString)
+    }
+
+    private static func lineBounds(_ line: CTLine) -> CGRect {
+        CTLineGetBoundsWithOptions(line, [])
+    }
+
+    private static func lineMetrics(_ line: CTLine) -> (ascent: CGFloat, descent: CGFloat, height: CGFloat) {
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
+        return (ascent, descent, ascent + descent)
     }
 }
