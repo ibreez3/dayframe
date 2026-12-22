@@ -321,4 +321,71 @@ final class DayframeCoreTests: XCTestCase {
         XCTAssertEqual(store.existingFileURL(forDateKey: "20261221")?.standardizedFileURL, saved.standardizedFileURL)
         XCTAssertEqual(store.cacheStats(), CacheStats(fileCount: 1, totalBytes: Int64(payload.count)))
     }
+
+    func testSemanticVersionParsingAndComparison() {
+        XCTAssertEqual(SemanticVersion("v1.2.0"), SemanticVersion(major: 1, minor: 2, patch: 0))
+        XCTAssertEqual(SemanticVersion("1.2"), SemanticVersion(major: 1, minor: 2, patch: 0))
+        XCTAssertEqual(SemanticVersion("V2.3.4-beta.1+build7"), SemanticVersion(major: 2, minor: 3, patch: 4))
+        XCTAssertLessThan(SemanticVersion("1.2.0")!, SemanticVersion("1.10.0")!)
+        XCTAssertLessThan(SemanticVersion("1.2.0")!, SemanticVersion("1.2.1")!)
+        XCTAssertNil(SemanticVersion(""))
+        XCTAssertNil(SemanticVersion("v1"))
+        XCTAssertNil(SemanticVersion("1.a.0"))
+        XCTAssertNil(SemanticVersion("1.2.3.4"))
+    }
+
+    func testUpdateClientEvaluateAndChecksumParsing() throws {
+        let validDigest = String(repeating: "a", count: 64)
+        let json = """
+        {
+          "tag_name": "v1.2.0",
+          "html_url": "https://github.com/ibreez3/dayframe/releases/tag/v1.2.0",
+          "assets": [
+            {
+              "name": "Dayframe-1.2.0-macos-universal.dmg",
+              "browser_download_url": "https://github.com/ibreez3/dayframe/releases/download/v1.2.0/Dayframe-1.2.0-macos-universal.dmg",
+              "digest": "sha256:\(validDigest)"
+            },
+            {
+              "name": "SHA256SUMS.txt",
+              "browser_download_url": "https://github.com/ibreez3/dayframe/releases/download/v1.2.0/SHA256SUMS.txt"
+            }
+          ]
+        }
+        """
+
+        let release = try JSONDecoder().decode(GitHubRelease.self, from: Data(json.utf8))
+        let available = try UpdateClient.evaluate(release: release, currentVersion: "1.1.0")
+        guard case let .updateAvailable(update) = available else {
+            return XCTFail("Expected updateAvailable, got \(available)")
+        }
+        XCTAssertEqual(update.version, "1.2.0")
+        XCTAssertEqual(update.tagName, "v1.2.0")
+        XCTAssertEqual(update.dmgName, "Dayframe-1.2.0-macos-universal.dmg")
+        XCTAssertEqual(update.expectedSHA256, validDigest)
+        XCTAssertEqual(
+            update.checksumURL?.absoluteString,
+            "https://github.com/ibreez3/dayframe/releases/download/v1.2.0/SHA256SUMS.txt"
+        )
+
+        let upToDate = try UpdateClient.evaluate(release: release, currentVersion: "1.2.0")
+        XCTAssertEqual(upToDate, .upToDate(currentVersion: "1.2.0", latestVersion: "1.2.0"))
+
+        let sumsText = """
+        \(String(repeating: "b", count: 64))  other.dmg
+        \(validDigest) *Dayframe-1.2.0-macos-universal.dmg
+        """
+        XCTAssertEqual(
+            UpdateClient.parseSHA256(from: sumsText, matchingFilename: "Dayframe-1.2.0-macos-universal.dmg"),
+            validDigest
+        )
+
+        let tempFile = FileManager.default.temporaryDirectory.appendingPathComponent("dayframe-sha-\(UUID().uuidString).bin")
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+        try Data("hello dayframe".utf8).write(to: tempFile)
+        XCTAssertEqual(
+            try UpdateClient.sha256Hex(of: tempFile),
+            "aabfe22044cf940118a59e4969715b6eaeea0b87417a2d718b8ac00aa1d42707"
+        )
+    }
 }

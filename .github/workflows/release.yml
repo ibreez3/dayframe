@@ -83,7 +83,7 @@ jobs:
           cat > "${NOTES_FILE}" <<EOF
           ## Dayframe ${TAG}
 
-          极简原生 macOS 菜单栏应用 —— 支持 **必应每日 4K 壁纸（可选教员诗词原生排版叠加）** 与 **Wallhaven 4K 横屏主题（动漫 / 游戏 / 极简 / 科幻）**，零第三方依赖，仅保留最近 7 天壁纸缓存并自动清理过期文件。
+          极简原生 macOS 菜单栏应用 —— 支持 **必应每日 4K 壁纸（可选教员诗词原生排版叠加）**、**Wallhaven 4K 横屏主题（动漫 / 游戏 / 极简 / 科幻）** 与 **菜单栏内置检查更新/一键原位更新**，零第三方依赖，仅保留最近 7 天壁纸缓存并自动清理过期文件。
 
           ### 安装说明
           - 下载 \`Dayframe-${APP_VERSION}-macos-universal.dmg\`（Universal 通用版，同时支持 Apple Silicon M1–M4 与 Intel Mac，macOS 13.0+）。

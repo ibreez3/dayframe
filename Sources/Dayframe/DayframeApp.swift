@@ -56,15 +56,30 @@ struct MenuBarContentView: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
 
-            Toggle(
-                "开机自启",
-                isOn: Binding(
-                    get: { manager.launchAtLogin },
-                    set: { manager.setLaunchAtLogin($0) }
+            HStack {
+                Toggle(
+                    "开机自启",
+                    isOn: Binding(
+                        get: { manager.launchAtLogin },
+                        set: { manager.setLaunchAtLogin($0) }
+                    )
                 )
-            )
-            .toggleStyle(.checkbox)
-            .font(.callout)
+                .toggleStyle(.checkbox)
+                .font(.callout)
+
+                Spacer()
+
+                Button("检查更新") {
+                    Task { await manager.checkForUpdates() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(manager.isUpdating)
+            }
+
+            if manager.updateStatus != .idle {
+                updateStatusSection
+            }
 
             HStack(spacing: 8) {
                 Button("立即更新") {
@@ -260,6 +275,59 @@ struct MenuBarContentView: View {
                     .buttonStyle(.plain)
                     .disabled(manager.isRefreshing)
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var updateStatusSection: some View {
+        switch manager.updateStatus {
+        case .idle:
+            EmptyView()
+        case .checking:
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("正在检查更新...")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        case let .upToDate(version):
+            Text("已是最新版本（v\(version)）")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+        case let .available(update):
+            HStack(spacing: 8) {
+                Text("发现新版本 v\(update.version)")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.primary)
+                Spacer()
+                Button("立即更新") {
+                    Task { await manager.installAvailableUpdate() }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+        case let .installing(step):
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(step)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        case let .failed(message):
+            HStack(spacing: 6) {
+                Text(message)
+                    .font(.caption2)
+                    .foregroundColor(.red)
+                    .lineLimit(2)
+                Spacer()
+                Button("手动下载") {
+                    manager.openReleasesPage()
+                }
+                .buttonStyle(.link)
+                .font(.caption2)
             }
         }
     }

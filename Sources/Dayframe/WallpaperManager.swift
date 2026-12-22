@@ -4,6 +4,15 @@ import Foundation
 import Network
 import ServiceManagement
 
+enum UpdateStatus: Equatable {
+    case idle
+    case checking
+    case upToDate(String)
+    case available(ReleaseUpdate)
+    case installing(String)
+    case failed(String)
+}
+
 @MainActor
 final class WallpaperManager: ObservableObject {
     static let shared = WallpaperManager()
@@ -24,10 +33,25 @@ final class WallpaperManager: ObservableObject {
     @Published private(set) var lastError: String?
     @Published private(set) var cacheStats = CacheStats(fileCount: 0, totalBytes: 0)
     @Published private(set) var launchAtLogin = false
+    @Published private(set) var updateStatus: UpdateStatus = .idle
 
     private let bingClient = BingClient()
     private let wallhavenClient = WallhavenClient()
+    private let updateClient = UpdateClient()
     private let store = WallpaperStore(retentionDays: 7)
+
+    var currentAppVersion: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.0"
+    }
+
+    var isUpdating: Bool {
+        switch updateStatus {
+        case .checking, .installing:
+            return true
+        default:
+            return false
+        }
+    }
     private let defaults = UserDefaults.standard
     private let networkQueue = DispatchQueue(label: "io.github.ibreez3.dayframe.network")
 
@@ -369,6 +393,50 @@ final class WallpaperManager: ObservableObject {
 
     func syncLaunchAtLoginState() {
         launchAtLogin = (SMAppService.mainApp.status == .enabled)
+    }
+
+    func checkForUpdates() async {
+        guard !isUpdating else { return }
+        updateStatus = .checking
+        do {
+            let result = try await updateClient.checkForUpdate(currentVersion: currentAppVersion)
+            switch result {
+            case let .upToDate(_, latest):
+                updateStatus = .upToDate(latest)
+            case let .updateAvailable(update):
+                updateStatus = .available(update)
+            }
+        } catch {
+            updateStatus = .failed(error.localizedDescription)
+        }
+    }
+
+    func installAvailableUpdate() async {
+        guard case let .available(update) = updateStatus else { return }
+        let targetAppURL = Bundle.main.bundleURL
+        do {
+            try AppUpdater.validateInstallTarget(targetAppURL)
+            updateStatus = .installing("正在准备更新...")
+            let staged = try await AppUpdater.downloadAndStage(
+                update: update,
+                client: updateClient
+            ) { [weak self] message in
+                self?.updateStatus = .installing(message)
+            }
+            try AppUpdater.launchReplaceAndRestart(
+                stagedAppURL: staged.stagedAppURL,
+                targetAppURL: targetAppURL,
+                tempRootURL: staged.tempRootURL
+            )
+            updateStatus = .installing("正在重启应用...")
+            NSApp.terminate(nil)
+        } catch {
+            updateStatus = .failed(error.localizedDescription)
+        }
+    }
+
+    func openReleasesPage() {
+        NSWorkspace.shared.open(UpdateClient.releasesPageURL)
     }
 
     private func pruneAndRefreshCacheStats() {
