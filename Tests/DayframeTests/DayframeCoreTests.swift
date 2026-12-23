@@ -210,6 +210,56 @@ final class DayframeCoreTests: XCTestCase {
         XCTAssertEqual(outCG.height, height)
     }
 
+    func testPoetryOverlayRendererCropsToTargetAspectRatio() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("dayframe-aspect-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tempDir) }
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let width = 1600
+        let height = 900
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.setFillColor(CGColor(srgbRed: 0.16, green: 0.24, blue: 0.38, alpha: 1.0))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let srcCG = try XCTUnwrap(ctx.makeImage())
+
+        let srcURL = tempDir.appendingPathComponent("source.png")
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(srcURL as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, srcCG, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+
+        let macbookRatio: CGFloat = 1728.0 / 1117.0
+        XCTAssertEqual(PoetryOverlayRenderer.aspectTag(for: macbookRatio), "ar155")
+        let macbookData = try PoetryOverlayRenderer.render(
+            sourceImageURL: srcURL,
+            quote: PoetryLibrary.all[15],
+            targetAspectRatio: macbookRatio
+        )
+        let macbookCG = try XCTUnwrap(CGImageSourceCreateImageAtIndex(try XCTUnwrap(CGImageSourceCreateWithData(macbookData as CFData, nil)), 0, nil))
+        XCTAssertEqual(macbookCG.width, 1392)
+        XCTAssertEqual(macbookCG.height, 900)
+
+        let ultrawideRatio: CGFloat = 3440.0 / 1440.0
+        XCTAssertEqual(PoetryOverlayRenderer.aspectTag(for: ultrawideRatio), "ar239")
+        let ultrawideData = try PoetryOverlayRenderer.render(
+            sourceImageURL: srcURL,
+            quote: PoetryLibrary.all[15],
+            targetAspectRatio: ultrawideRatio
+        )
+        let ultrawideCG = try XCTUnwrap(CGImageSourceCreateImageAtIndex(try XCTUnwrap(CGImageSourceCreateWithData(ultrawideData as CFData, nil)), 0, nil))
+        XCTAssertEqual(ultrawideCG.width, 1600)
+        XCTAssertEqual(ultrawideCG.height, 670)
+    }
+
     func testPruneOldWallpapersKeepsExactlySevenDays() throws {
         let fm = FileManager.default
         let tempDir = fm.temporaryDirectory.appendingPathComponent("dayframe-test-\(UUID().uuidString)", isDirectory: true)
@@ -281,8 +331,10 @@ final class DayframeCoreTests: XCTestCase {
         _ = try store.saveImageData(payload, prefix: "wh", dateKey: "20261214", suffix: "abc123", fileExtension: "png")
 
         _ = try store.saveImageData(payload, prefix: "bing", dateKey: "20261221", suffix: nil, fileExtension: "jpg")
-        let keptPoem = try store.saveImageData(payload, prefix: "bing", dateKey: "20261221", suffix: "poem-q01", fileExtension: "jpg")
-        _ = try store.saveImageData(payload, prefix: "bing", dateKey: "20261221", suffix: "poem-q02", fileExtension: "jpg")
+        let keptPoem155 = try store.saveImageData(payload, prefix: "bing", dateKey: "20261221", suffix: "poem-q01-ar155", fileExtension: "jpg")
+        let keptPoem178 = try store.saveImageData(payload, prefix: "bing", dateKey: "20261221", suffix: "poem-q01-ar178", fileExtension: "jpg")
+        _ = try store.saveImageData(payload, prefix: "bing", dateKey: "20261221", suffix: "poem-q02-ar155", fileExtension: "jpg")
+        _ = try store.saveImageData(payload, prefix: "bing", dateKey: "20261221", suffix: "poem-q01", fileExtension: "jpg")
         let keptWH = try store.saveImageData(payload, prefix: "wh", dateKey: "20261221", suffix: "xyz789", fileExtension: "png")
 
         let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 18))!
@@ -295,12 +347,13 @@ final class DayframeCoreTests: XCTestCase {
             Set(["bing-20261214-poem-q01.jpg", "wh-20261214-abc123.png"])
         )
 
-        store.prunePoetryVariants(forDateKey: "20261221", keepingURL: keptPoem)
+        store.prunePoetryVariants(forDateKey: "20261221", keepingURLs: [keptPoem155, keptPoem178])
         let remaining = try fm.contentsOfDirectory(atPath: tempDir.path).sorted()
         XCTAssertEqual(
             remaining,
             [
-                "bing-20261221-poem-q01.jpg",
+                "bing-20261221-poem-q01-ar155.jpg",
+                "bing-20261221-poem-q01-ar178.jpg",
                 "bing-20261221.jpg",
                 "wh-20261221-xyz789.png",
             ]

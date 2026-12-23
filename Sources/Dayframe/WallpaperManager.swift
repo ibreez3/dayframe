@@ -41,7 +41,7 @@ final class WallpaperManager: ObservableObject {
     private let store = WallpaperStore(retentionDays: 7)
 
     var currentAppVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.1"
     }
 
     var isUpdating: Bool {
@@ -57,8 +57,10 @@ final class WallpaperManager: ObservableObject {
 
     private var didStart = false
     private var requestToken: Int = 0
+    private var activeScreenImageURLs: [String: URL] = [:]
     private var wakeObserver: NSObjectProtocol?
     private var spaceObserver: NSObjectProtocol?
+    private var screenObserver: NSObjectProtocol?
     private var hourlyTimer: Timer?
     private var pathMonitor: NWPathMonitor?
 
@@ -116,6 +118,16 @@ final class WallpaperManager: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.syncActiveWallpaperToCurrentSpace()
+            }
+        }
+
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.handleScreenParametersChanged()
             }
         }
 
@@ -253,7 +265,7 @@ final class WallpaperManager: ObservableObject {
 
     private func applyWallpaper(_ item: WallpaperItem, markAsAutoApplied: Bool, token: Int) async {
         do {
-            let finalURL: URL
+            let previewURL: URL
             if item.channel == .bing {
                 let rawURL: URL
                 if let existing = store.existingFileURL(forDateKey: item.cacheToken) {
@@ -278,31 +290,78 @@ final class WallpaperManager: ObservableObject {
                 currentQuote = quote
 
                 if poetryOverlayEnabled {
-                    let suffix = "poem-\(quote.id)"
-                    let renderedURL: URL
-                    if let cachedRender = store.existingFileURL(
-                        prefix: "bing",
-                        dateKey: item.cacheToken,
-                        suffix: suffix,
-                        fileExtension: "jpg"
-                    ) {
-                        renderedURL = cachedRender
-                    } else {
-                        let renderedData = try PoetryOverlayRenderer.render(sourceImageURL: rawURL, quote: quote)
-                        renderedURL = try store.saveImageData(
-                            renderedData,
+                    let screens = NSScreen.screens
+                    var uniqueTargets: [(tag: String, ratio: CGFloat)] = []
+                    var seenTags: Set<String> = []
+                    for screen in screens {
+                        let ratio = Self.aspectRatio(for: screen)
+                        let tag = PoetryOverlayRenderer.aspectTag(for: ratio)
+                        if seenTags.insert(tag).inserted {
+                            uniqueTargets.append((tag, ratio))
+                        }
+                    }
+                    if uniqueTargets.isEmpty {
+                        let fallbackRatio: CGFloat = 16.0 / 9.0
+                        uniqueTargets.append((PoetryOverlayRenderer.aspectTag(for: fallbackRatio), fallbackRatio))
+                    }
+
+                    var urlsByTag: [String: URL] = [:]
+                    for target in uniqueTargets {
+                        let suffix = "poem-\(quote.id)-\(target.tag)"
+                        let renderedURL: URL
+                        if let cachedRender = store.existingFileURL(
                             prefix: "bing",
                             dateKey: item.cacheToken,
                             suffix: suffix,
                             fileExtension: "jpg"
-                        )
+                        ) {
+                            renderedURL = cachedRender
+                        } else {
+                            let renderedData = try PoetryOverlayRenderer.render(
+                                sourceImageURL: rawURL,
+                                quote: quote,
+                                targetAspectRatio: target.ratio
+                            )
+                            renderedURL = try store.saveImageData(
+                                renderedData,
+                                prefix: "bing",
+                                dateKey: item.cacheToken,
+                                suffix: suffix,
+                                fileExtension: "jpg"
+                            )
+                        }
+                        urlsByTag[target.tag] = renderedURL
                     }
-                    store.prunePoetryVariants(forDateKey: item.cacheToken, keepingURL: renderedURL)
-                    finalURL = renderedURL
+
+                    store.prunePoetryVariants(forDateKey: item.cacheToken, keepingURLs: Set(urlsByTag.values))
+                    guard requestToken == token else { return }
+
+                    var firstError: Error?
+                    for screen in screens {
+                        let tag = PoetryOverlayRenderer.aspectTag(for: Self.aspectRatio(for: screen))
+                        guard let screenURL = urlsByTag[tag] else { continue }
+                        do {
+                            try setDesktopWallpaper(url: screenURL, screens: [screen])
+                        } catch {
+                            if firstError == nil {
+                                firstError = error
+                            }
+                        }
+                    }
+                    if let firstError {
+                        throw firstError
+                    }
+
+                    activeScreenImageURLs = urlsByTag
+                    let mainTag = NSScreen.main.map { PoetryOverlayRenderer.aspectTag(for: Self.aspectRatio(for: $0)) }
+                    previewURL = mainTag.flatMap { urlsByTag[$0] } ?? urlsByTag.values.first!
                 } else {
-                    finalURL = rawURL
+                    activeScreenImageURLs = [:]
+                    try setDesktopWallpaper(url: rawURL)
+                    previewURL = rawURL
                 }
             } else {
+                let finalURL: URL
                 if let existing = store.existingWallhavenFileURL(wallhavenID: item.cacheToken) {
                     finalURL = existing
                 } else {
@@ -317,13 +376,16 @@ final class WallpaperManager: ObservableObject {
                         fileExtension: ext
                     )
                 }
+                guard requestToken == token else { return }
+                activeScreenImageURLs = [:]
+                try setDesktopWallpaper(url: finalURL)
+                previewURL = finalURL
             }
 
             guard requestToken == token else { return }
-            try setDesktopWallpaper(url: finalURL)
             activeWallpaper = item
-            activeImageURL = finalURL
-            previewImage = NSImage(contentsOf: finalURL)
+            activeImageURL = previewURL
+            previewImage = NSImage(contentsOf: previewURL)
             lastError = nil
             if markAsAutoApplied {
                 lastAutoAppliedDateKey = WallpaperStore.dateKey(from: Date())
@@ -332,6 +394,11 @@ final class WallpaperManager: ObservableObject {
             guard requestToken == token else { return }
             lastError = "设置壁纸失败：\(error.localizedDescription)"
         }
+    }
+
+    private static func aspectRatio(for screen: NSScreen) -> CGFloat {
+        let size = screen.frame.size
+        return size.width / max(1.0, size.height)
     }
 
     private func setDesktopWallpaper(url: URL, screens: [NSScreen] = NSScreen.screens) throws {
@@ -354,7 +421,38 @@ final class WallpaperManager: ObservableObject {
         }
     }
 
+    private func handleScreenParametersChanged() async {
+        guard !isRefreshing, let active = activeWallpaper else { return }
+        if active.channel == .bing && poetryOverlayEnabled {
+            let needsRender = NSScreen.screens.contains { screen in
+                let tag = PoetryOverlayRenderer.aspectTag(for: Self.aspectRatio(for: screen))
+                guard let existingURL = activeScreenImageURLs[tag] else { return true }
+                return !FileManager.default.fileExists(atPath: existingURL.path)
+            }
+            if needsRender {
+                await selectWallpaper(active, markAsAutoApplied: false)
+                return
+            }
+        }
+        syncActiveWallpaperToCurrentSpace()
+    }
+
     func syncActiveWallpaperToCurrentSpace() {
+        if activeWallpaper?.channel == .bing && poetryOverlayEnabled && !activeScreenImageURLs.isEmpty {
+            for screen in NSScreen.screens {
+                let tag = PoetryOverlayRenderer.aspectTag(for: Self.aspectRatio(for: screen))
+                guard let expected = activeScreenImageURLs[tag] ?? activeImageURL,
+                      FileManager.default.fileExists(atPath: expected.path)
+                else {
+                    continue
+                }
+                if NSWorkspace.shared.desktopImageURL(for: screen)?.standardizedFileURL != expected.standardizedFileURL {
+                    try? setDesktopWallpaper(url: expected, screens: [screen])
+                }
+            }
+            return
+        }
+
         guard let url = activeImageURL,
               FileManager.default.fileExists(atPath: url.path)
         else {

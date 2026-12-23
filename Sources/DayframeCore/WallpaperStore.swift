@@ -146,6 +146,10 @@ public struct WallpaperStore: Sendable {
     }
 
     public func prunePoetryVariants(forDateKey dateKey: String, keepingURL: URL? = nil) {
+        prunePoetryVariants(forDateKey: dateKey, keepingURLs: keepingURL.map { [$0] } ?? [])
+    }
+
+    public func prunePoetryVariants(forDateKey dateKey: String, keepingURLs: Set<URL>) {
         let fm = FileManager.default
         let safeDate = dateKey.filter { $0.isASCII && $0.isNumber }
         guard safeDate.count == 8,
@@ -160,7 +164,7 @@ public struct WallpaperStore: Sendable {
         }
 
         let targetPrefix = "bing-\(safeDate)-poem-"
-        let keepPath = keepingURL?.standardizedFileURL.path
+        let keepPaths = Set(keepingURLs.map { $0.standardizedFileURL.path })
         for item in items {
             let name = item.lastPathComponent
             guard name.hasPrefix(targetPrefix),
@@ -168,7 +172,7 @@ public struct WallpaperStore: Sendable {
             else {
                 continue
             }
-            if item.standardizedFileURL.path == keepPath {
+            if keepPaths.contains(item.standardizedFileURL.path) {
                 continue
             }
             try? fm.removeItem(at: item)
